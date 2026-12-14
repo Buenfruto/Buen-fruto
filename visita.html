@@ -12,7 +12,7 @@
 <meta http-equiv="Expires" content="0"/>
 <script>
 (function(){
-  var V='20261213-2';
+  var V='20261213-3';
   try{
     fetch('version.txt?_='+Date.now(),{cache:'no-store'}).then(function(r){return r.ok?r.text():null;}).then(function(t){
       if(!t) return;
@@ -245,6 +245,19 @@ let extrasSel = [];
 // CAMBIO dic 2026: la visita elige entre el menú del día (comida) o desayuno.
 let tipoSel = null; // 'comida' | 'desayuno'
 let desayunoSel = {}; // nombre -> { nombre, precio, cantidad }
+// Extras fijos de comida — mismo respaldo que index.html por si
+// config/extras_fijos no existe.
+let EXTRAS_FIJOS = [
+  { nombre: 'Burritos bistec o pollo c/papas', precio: 25 },
+  { nombre: 'Hamburguesa c/papas', precio: 30 },
+  { nombre: 'Pechuga asada c/papas y ensalada', precio: 25 },
+  { nombre: 'Pechuga/res empanizada c/papas y ensalada', precio: 30 },
+  { nombre: 'Carne asada c/papas', precio: 25 },
+  { nombre: 'Bowl atún/pollo/res', precio: 30 },
+  { nombre: 'Ensalada César', precio: 30 },
+  { nombre: 'Chilaquiles', precio: 25 },
+  { nombre: 'Maizitos', precio: 25 },
+];
 // Mismo respaldo que index.html por si config/desayuno_fijo no existe.
 let MENU_DESAYUNO = [
   { nombre: 'Café', precio: 15, grupo: null },
@@ -331,8 +344,11 @@ document.getElementById('btn-a-tipo').addEventListener('click', async () => {
         MENU_DESAYUNO = snapD.data().items.map(it => ({ nombre: it.nombre, precio: Number(it.precio) || 0, grupo: it.grupo || null }));
       }
     } else {
-      const snap = await getDoc(doc(db, 'menus', hoy()));
+      const [snap, snapE] = await Promise.all([getDoc(doc(db, 'menus', hoy())), getDoc(doc(db, 'config', 'extras_fijos'))]);
       menuHoy = snap.exists() ? snap.data() : null;
+      if (snapE.exists() && Array.isArray(snapE.data().items)) {
+        EXTRAS_FIJOS = snapE.data().items.map(it => ({ nombre: it.nombre, precio: Number(it.precio) || 0, comedores: Array.isArray(it.comedores) ? it.comedores : [] }));
+      }
     }
   } catch (e) {
     console.error('Error al cargar el menú:', e);
@@ -390,7 +406,13 @@ function renderDesayuno(){
   });
 }
 
-function renderMenu(){
+// CAMBIO dic 2026: misma capacidad de elección que el liner en su app
+// (index.html → renderItems): quitar/poner platillos del buffet, grupos
+// "elige uno", extras fijos (filtrados por comedor) + extras del día,
+// separados en "sin costo" y "a la carta", y los extras solo con buffet.
+// La visita no paga nada, así que no se muestran precios.
+let grupoSel = [];
+function renderMenu(reiniciar = true){
   const cont = document.getElementById('menu-contenido');
   const btn = document.getElementById('btn-ordenar');
   if (!menuHoy) {
@@ -398,79 +420,99 @@ function renderMenu(){
     btn.disabled = true;
     return;
   }
-  buffetSel = false; platillosSel = []; extrasSel = [];
-  btn.disabled = true;
+  const grupos = (menuHoy.grupos_eleccion || []).filter(g => (g.opciones || []).length);
+  if (reiniciar) {
+    buffetSel = false; platillosSel = []; extrasSel = [];
+    grupoSel = grupos.map(g => g.opciones[0]);
+  }
+  cont.innerHTML = '';
+  const chk = '<div class="check"><svg viewBox="0 0 12 12" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 6 5 9 10 3"/></svg></div>';
 
   const bRow = document.createElement('div');
-  bRow.className = 'item';
-  bRow.innerHTML = `<div class="item-left"><div class="check"><svg viewBox="0 0 12 12" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 6 5 9 10 3"/></svg></div><span class="item-nom">Buffet completo</span></div>`;
-
-  // Lista de platillos dentro del buffet — se puede elegir cuáles sí y
-  // cuáles no, igual que ya pueden los empleados en su propia app.
+  bRow.className = 'item' + (buffetSel ? ' on' : '');
+  bRow.innerHTML = `<div class="item-left">${chk}<span class="item-nom">Buffet completo</span></div>`;
   const sub = document.createElement('div');
   sub.className = 'sub-pls';
+  sub.style.display = buffetSel ? 'block' : 'none';
   (menuHoy.platillos || []).forEach(pl => {
     const pd = document.createElement('div');
-    pd.className = 'item';
-    pd.innerHTML = `<div class="item-left"><div class="check"><svg viewBox="0 0 12 12" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 6 5 9 10 3"/></svg></div><span class="item-nom">${pl}</span></div>`;
+    pd.className = 'item' + (platillosSel.includes(pl) ? ' on' : '');
+    pd.innerHTML = `<div class="item-left">${chk}<span class="item-nom">${esc(pl)}</span></div>`;
     pd.addEventListener('click', e => {
       e.stopPropagation();
       const idx = platillosSel.indexOf(pl);
-      const sel = idx === -1;
-      if (sel) platillosSel.push(pl); else platillosSel.splice(idx, 1);
-      pd.classList.toggle('on', sel);
-      // El buffet (padre) queda marcado mientras haya al menos un platillo
-      // elegido, y se desmarca solo si se quitan todos.
-      buffetSel = platillosSel.length > 0;
-      bRow.classList.toggle('on', buffetSel);
-      actuBtn();
+      if (idx === -1) platillosSel.push(pl); else platillosSel.splice(idx, 1);
+      // Igual que el liner: si quita todos los platillos se quita el buffet
+      // y con él los extras (un extra no se puede pedir suelto).
+      if (!platillosSel.length) { buffetSel = false; extrasSel = []; }
+      renderMenu(false);
     });
     sub.appendChild(pd);
   });
+  grupos.forEach((g, gi) => {
+    const gRow = document.createElement('div');
+    gRow.style.cssText = 'padding:.4rem 0 .2rem';
+    gRow.innerHTML = '<div style="font-size:.78rem;color:var(--g3);margin-bottom:.25rem">Elige uno:</div>';
+    g.opciones.forEach(op => {
+      const lab = document.createElement('label');
+      lab.style.cssText = 'display:flex;align-items:center;gap:.5rem;padding:.3rem 0;cursor:pointer';
+      lab.innerHTML = `<input type="radio" name="grp-${gi}" ${grupoSel[gi] === op ? 'checked' : ''} style="accent-color:var(--v);width:16px;height:16px;flex-shrink:0"/><span class="item-nom">${esc(op)}</span>`;
+      lab.addEventListener('click', e => e.stopPropagation());
+      lab.querySelector('input').addEventListener('change', () => { grupoSel[gi] = op; });
+      gRow.appendChild(lab);
+    });
+    sub.appendChild(gRow);
+  });
   bRow.appendChild(sub);
-
   bRow.addEventListener('click', e => {
     if (e.target.closest('.sub-pls')) return;
     buffetSel = !buffetSel;
-    bRow.classList.toggle('on', buffetSel);
-    sub.style.display = buffetSel ? 'block' : 'none';
-    if (buffetSel) {
-      platillosSel = (menuHoy.platillos || []).slice();
-      sub.querySelectorAll('.item').forEach(x => x.classList.add('on'));
-    } else {
-      platillosSel = [];
-      sub.querySelectorAll('.item').forEach(x => x.classList.remove('on'));
-    }
-    actuBtn();
+    if (buffetSel) platillosSel = (menuHoy.platillos || []).slice();
+    else { platillosSel = []; extrasSel = []; }
+    renderMenu(false);
   });
   cont.appendChild(bRow);
 
-  // CAMBIO dic 2026: extras sin costo y a la carta en secciones separadas.
-  [['Extras sin costo', (menuHoy.extras||[]).filter(ex => tipoExtra(ex) === 'sin_costo')],
-   ['A la carta', (menuHoy.extras||[]).filter(ex => tipoExtra(ex) === 'carta')]].forEach(([titulo, lista]) => {
+  // Extras fijos del comedor elegido + extras del día, sin duplicar por nombre.
+  const fijos = (EXTRAS_FIJOS || []).filter(ex => !ex.comedores || !ex.comedores.length || ex.comedores.includes(comedorSel));
+  const vistos = new Set(), todos = [];
+  [...fijos, ...(menuHoy.extras || [])].forEach(ex => {
+    const k = (ex.nombre || '').trim().toLowerCase();
+    if (!k || vistos.has(k)) return;
+    vistos.add(k); todos.push(ex);
+  });
+  let aviso = false;
+  [['Extras sin costo', todos.filter(ex => tipoExtra(ex) === 'sin_costo')],
+   ['A la carta', todos.filter(ex => tipoExtra(ex) === 'carta')]].forEach(([titulo, lista]) => {
     if (!lista.length) return;
     const st = document.createElement('div');
     st.className = 'sec-tit';
     st.textContent = titulo;
     cont.appendChild(st);
+    if (!buffetSel && !aviso) {
+      aviso = true;
+      const av = document.createElement('div');
+      av.style.cssText = 'font-size:.78rem;color:var(--g3);padding:0 0 .6rem';
+      av.textContent = 'Selecciona el buffet de arriba para poder agregar extras.';
+      cont.appendChild(av);
+    }
     lista.forEach(ex => {
+      const on = extrasSel.some(x => x.nombre === ex.nombre);
       const d = document.createElement('div');
-      d.className = 'item';
-      d.innerHTML = `<div class="item-left"><div class="check"><svg viewBox="0 0 12 12" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 6 5 9 10 3"/></svg></div><span class="item-nom">${ex.nombre}</span></div>`;
-      d.addEventListener('click', () => {
+      d.className = 'item' + (on ? ' on' : '');
+      if (!buffetSel) d.style.cssText = 'opacity:.5;cursor:not-allowed';
+      d.innerHTML = `<div class="item-left">${chk}<span class="item-nom">${esc(ex.nombre)}</span></div>`;
+      if (buffetSel) d.addEventListener('click', () => {
         const idx = extrasSel.findIndex(x => x.nombre === ex.nombre);
-        const sel = idx === -1;
-        if (sel) extrasSel.push(ex); else extrasSel.splice(idx, 1);
-        d.classList.toggle('on', sel);
-        actuBtn();
+        if (idx === -1) extrasSel.push({ nombre: ex.nombre, precio: Number(ex.precio) || 0, tipo: tipoExtra(ex) });
+        else extrasSel.splice(idx, 1);
+        renderMenu(false);
       });
       cont.appendChild(d);
     });
   });
 
-  function actuBtn(){
-    btn.disabled = !buffetSel && extrasSel.length === 0;
-  }
+  btn.disabled = !buffetSel;
 }
 
 function generarCodigoVisita(){
@@ -528,8 +570,9 @@ document.getElementById('btn-ordenar').addEventListener('click', async () => {
       empleado_uid: null,
       empleado_nombre: nombreCompleto,
       fecha: hoy(),
-      platillos: buffetSel ? platillosSel : [],
-      extras: extrasSel,
+      // Igual que el liner: platillos elegidos + la opción de cada grupo "elige uno".
+      platillos: buffetSel ? [...platillosSel, ...grupoSel.filter(Boolean)] : [],
+      extras: buffetSel ? extrasSel : [],
       cargo: 0,
       tipo: 'visita',
       hora_preorden: null,
