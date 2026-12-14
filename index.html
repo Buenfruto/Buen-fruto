@@ -12,7 +12,7 @@
 <meta http-equiv="Expires" content="0"/>
 <script>
 (function(){
-  var V='20261117-3';
+  var V='20261213-1';
   try{
     fetch('version.txt?_='+Date.now(),{cache:'no-store'}).then(function(r){return r.ok?r.text():null;}).then(function(t){
       if(!t) return;
@@ -279,7 +279,7 @@ html,body{height:100%;font-family:'Inter',system-ui,sans-serif;background:var(--
     <div class="topbar-right">
       <span class="topbar-name" id="top-nombre">—</span>
       <span class="topbar-role">Empleado</span>
-      <span style="display:block;font-size:.55rem;color:#b7b09c;text-align:right;margin-top:2px">v20261117-3</span>
+      <span style="display:block;font-size:.55rem;color:#b7b09c;text-align:right;margin-top:2px">v20261213-1</span>
     </div>
   </div>
 
@@ -693,6 +693,9 @@ window.irTab = irTab;
 // buffet (la empresa cubre el PRECIO_TOTAL completo, no solo el beneficio
 // normal de PRECIO_TOTAL-PRECIO_EMPLEADO) — pero SÍ se le cobran los extras
 // igual que a cualquiera, y eso se descuenta de nómina.
+// Extras: tipo 'sin_costo' (incluido, $0) o 'carta' (con precio). Menús
+// viejos sin el campo se clasifican por precio. Igual que en admin.html.
+function tipoExtra(e) { return (e && e.tipo) ? e.tipo : ((Number(e && e.precio) > 0) ? 'carta' : 'sin_costo'); }
 function calcCargo(buf, ext, subsidiado) { return (buf && !subsidiado ? PRECIO_EMPLEADO : 0) + ext.reduce((s, e) => s + e.precio, 0); }
 // Si el empleado está subsidiado, le quedan créditos esta semana, y dejó
 // marcada la casilla de subsidiar esta comida (ver htmlSubsidioComida) —
@@ -712,7 +715,7 @@ function mkTicketHTML(buf, ext, pls, subsidiado) {
       ? `<div class="t-row desc"><span class="l">Subsidiado — no pagas</span><span class="v">− $${PRECIO_TOTAL}.00</span></div>`
       : `<div class="t-row desc"><span class="l">Beneficio empresa</span><span class="v">− $${PRECIO_TOTAL - PRECIO_EMPLEADO}.00</span></div>`;
   }
-  if (ext.length) { h += `<div class="t-div"></div>`; ext.forEach(e => { h += `<div class="t-row"><span class="l">${e.nombre}</span><span class="v">$${e.precio}.00</span></div>`; }); }
+  if (ext.length) { h += `<div class="t-div"></div>`; ext.forEach(e => { h += `<div class="t-row"><span class="l">${e.nombre}</span><span class="v">${tipoExtra(e) === 'sin_costo' ? 'Sin costo' : '$' + e.precio + '.00'}</span></div>`; }); }
   h += `<div class="t-div"></div><div class="t-row tot"><span class="l">Total a pagar</span><span class="v">$${cg}.00</span></div>`;
   return h;
 }
@@ -1008,7 +1011,7 @@ function renderInicio() {
           <div style="background:var(--crema);border-radius:var(--rs);padding:.75rem 1rem">
             <div style="font-size:.65rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--g3);margin-bottom:.4rem">Tu pedido</div>
             ${(o.platillos||[]).map(p=>`<div style="font-size:.82rem;color:var(--g1);padding:.15rem 0">• ${p}</div>`).join('')}
-            ${(o.extras||[]).map(e=>`<div style="font-size:.82rem;color:var(--naranja);font-weight:600;padding:.15rem 0">• ${e.nombre} (+$${e.precio})</div>`).join('')}
+            ${(o.extras||[]).map(e=>`<div style="font-size:.82rem;color:var(--naranja);font-weight:600;padding:.15rem 0">• ${e.nombre}${tipoExtra(e) === 'sin_costo' ? '' : ` (+$${e.precio})`}</div>`).join('')}
           </div>
           ${o.hora_preorden && o.fecha === hoy() ? `<button class="btn-ghost" style="margin-top:.75rem" onclick="usarAhora('${o.id}')">Cancelar pre-orden agendada — escanear gafete al llegar</button>` : ''}
           ${!o.escaneado ? `<button class="btn-ghost" style="margin-top:.75rem;color:var(--rojo)" onclick="cancelarPedidoEmpleado('${o.id}')">Cancelar este pedido</button>` : ''}
@@ -1163,22 +1166,12 @@ function renderItems(cont, menu, modo) {
   });
 
   cont.appendChild(bRow);
-  const st = document.createElement('div');
-  st.className = 'sec-tit'; st.textContent = 'Extras con costo adicional';
-  cont.appendChild(st);
 
   // Un extra ya NO se puede pedir suelto — solo si ese día también se pidió
   // el buffet completo (pedido de Sebastián: antes se podía pedir solo un
   // extra, y en la práctica cocina terminaba dándoles el buffet completo de
   // regalo porque la tarjeta de cocina no distinguía bien un pedido de solo
   // extra). Sin buffet seleccionado, la sección se ve deshabilitada.
-  if (!bufSel) {
-    const aviso = document.createElement('div');
-    aviso.style.cssText = 'font-size:.78rem;color:var(--g3);padding:.3rem 0 .6rem';
-    aviso.textContent = 'Selecciona el buffet de arriba para poder agregar extras.';
-    cont.appendChild(aviso);
-  }
-
   // Extras fijos (siempre los mismos, ver EXTRAS_FIJOS arriba) + los que el
   // admin haya capturado para este día en particular — combinados y sin
   // duplicar por nombre (si el admin repite sin querer un extra fijo en el
@@ -1198,12 +1191,12 @@ function renderItems(cont, menu, modo) {
     _nombresVistos.add(key);
     extrasCombinados.push(ex);
   });
-  extrasCombinados.forEach(ex => {
+  const pintarExtra = ex => {
     const exSel = arrEx.some(x => x.nombre === ex.nombre);
     const d = document.createElement('div');
     d.className = 'item' + (exSel ? ' on' : '') + (bufSel ? '' : ' disabled');
     if (!bufSel) d.style.cssText = 'opacity:.5;cursor:not-allowed';
-    d.innerHTML = `<div class="item-left"><div class="check" style="background:${exSel ? 'var(--v)' : 'transparent'};border-color:${exSel ? 'var(--v)' : 'var(--borde)'}"><svg viewBox="0 0 12 12" style="opacity:${exSel ? '1' : '0'}"><polyline points="2 6 5 9 10 3"/></svg></div><span class="item-nom">${ex.nombre}</span></div><span class="item-precio">+$${ex.precio}</span>`;
+    d.innerHTML = `<div class="item-left"><div class="check" style="background:${exSel ? 'var(--v)' : 'transparent'};border-color:${exSel ? 'var(--v)' : 'var(--borde)'}"><svg viewBox="0 0 12 12" style="opacity:${exSel ? '1' : '0'}"><polyline points="2 6 5 9 10 3"/></svg></div><span class="item-nom">${ex.nombre}</span></div>${tipoExtra(ex) === 'sin_costo' ? '<span class="item-inc">sin costo</span>' : `<span class="item-precio">+$${ex.precio}</span>`}`;
     // Sin buffet seleccionado, el extra no responde al clic — así el
     // empleado no puede quedar con un extra suelto sin querer.
     if (bufSel) {
@@ -1221,6 +1214,26 @@ function renderItems(cont, menu, modo) {
       });
     }
     cont.appendChild(d);
+  };
+
+  // CAMBIO dic 2026: dos secciones separadas — extras sin costo (incluidos,
+  // $0) y productos a la carta (con precio). Ambas siguen requiriendo buffet.
+  const sinCosto = extrasCombinados.filter(ex => tipoExtra(ex) === 'sin_costo');
+  const carta = extrasCombinados.filter(ex => tipoExtra(ex) === 'carta');
+  let avisoPuesto = false;
+  [['Extras sin costo', sinCosto], ['A la carta', carta]].forEach(([titulo, lista]) => {
+    if (!lista.length) return;
+    const st = document.createElement('div');
+    st.className = 'sec-tit'; st.textContent = titulo;
+    cont.appendChild(st);
+    if (!bufSel && !avisoPuesto) {
+      avisoPuesto = true;
+      const aviso = document.createElement('div');
+      aviso.style.cssText = 'font-size:.78rem;color:var(--g3);padding:.3rem 0 .6rem';
+      aviso.textContent = 'Selecciona el buffet de arriba para poder agregar extras.';
+      cont.appendChild(aviso);
+    }
+    lista.forEach(pintarExtra);
   });
 }
 

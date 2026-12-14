@@ -15,7 +15,7 @@
 // fuerza una recarga limpia. sessionStorage evita que se quede en bucle si
 // version.txt no está disponible por algún motivo.
 (function(){
-  var V='20261117-3';
+  var V='20261213-1';
   try{
     fetch('version.txt?_='+Date.now(),{cache:'no-store'}).then(function(r){return r.ok?r.text():null;}).then(function(t){
       if(!t) return;
@@ -341,7 +341,7 @@ input[type=file]{display:none}
     </nav>
     <div class="sidebar-footer">
       <div id="admin-nombre" style="font-size:.8rem;color:rgba(255,255,255,.7)">—</div>
-      <div style="font-size:.65rem;color:rgba(255,255,255,.45);margin-bottom:.4rem">v20261117-3</div>
+      <div style="font-size:.65rem;color:rgba(255,255,255,.45);margin-bottom:.4rem">v20261213-1</div>
       <button class="btn-salir-sidebar" id="btn-salir">
         <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Cerrar sesión
       </button>
@@ -993,6 +993,24 @@ input[type=file]{display:none}
   </div>
 </div>
 
+<!-- MODAL EDITAR PEDIDO (dic 2026) -->
+<div id="modal-editar-orden" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:210;align-items:center;justify-content:center;padding:1.5rem;backdrop-filter:blur(4px)">
+  <div style="background:var(--w);border-radius:16px;padding:2rem;width:100%;max-width:520px;max-height:85vh;display:flex;flex-direction:column">
+    <div style="font-family:'Cormorant Garamond',serif;font-size:1.3rem;font-weight:700;margin-bottom:.25rem">Editar pedido</div>
+    <div style="font-size:.8rem;color:var(--g2);margin-bottom:1rem" id="eo-sub">—</div>
+    <div id="eo-body" style="overflow:auto;flex:1"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:1rem;padding-top:.75rem;border-top:1px solid var(--borde)">
+      <span style="font-size:.85rem;color:var(--g2)">Cargo al empleado</span>
+      <span style="font-weight:700;font-size:1.05rem" id="eo-total">$0</span>
+    </div>
+    <div class="msg" id="eo-msg"></div>
+    <div style="display:flex;gap:.75rem;margin-top:1rem">
+      <button class="btn btn-v" style="flex:1;justify-content:center" id="eo-guardar" onclick="guardarEdicionOrden()">Guardar cambios</button>
+      <button class="btn btn-outline" onclick="cerrarEdicionOrden()">Cancelar</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL VISTA PREVIA DE ASISTENCIA -->
 <div id="modal-asistencia" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:200;align-items:center;justify-content:center;padding:1.5rem;backdrop-filter:blur(4px)">
   <div style="background:var(--w);border-radius:16px;padding:2rem;width:100%;max-width:640px;max-height:85vh;display:flex;flex-direction:column">
@@ -1257,6 +1275,9 @@ function hoy(){ return fechaLocal(new Date()); }
 // en la orden (precio_total/precio_empleado) para que cambiar el precio en
 // el Dashboard ya NO reescriba reportes de días pasados. Órdenes viejas sin
 // ese dato usan el precio vigente, igual que antes.
+// Valor de un desayuno de visita: suma de sus productos (la visita no paga;
+// lo cubre la empresa). Se guarda también como subsidio_empresa al pedir.
+function valorDesayunoVisita(o){ return (Number(o.subsidio_empresa)||0) || (o.desayuno_items||[]).reduce(function(s,i){ return s+(Number(i.precio)||0)*(Number(i.cantidad)||1); },0); }
 function pTotal(o){ return (o && typeof o.precio_total === 'number' && o.precio_total > 0) ? o.precio_total : PRECIO_TOTAL; }
 function pEmpleado(o){ return (o && typeof o.precio_empleado === 'number' && o.precio_empleado >= 0) ? o.precio_empleado : PRECIO_EMPLEADO; }
 // Formatea un objeto Date como YYYY-MM-DD usando sus componentes LOCALES.
@@ -1641,7 +1662,7 @@ async function cargarDashboard(){
         <td>${o.categoria==='desayuno'?'<span class="badge badge-v">🍳 Desayuno</span>':o.hora_preorden?'<span class="badge badge-c">⏰ '+o.hora_preorden+'</span>':'<span class="badge badge-v">Al llegar</span>'}</td>
         <td style="font-weight:700">$${o.cargo}</td>
         <td>${o.escaneado?'<span class="badge badge-v">Escaneado</span>':'<span class="badge badge-g">Pendiente</span>'}</td>
-        <td>${o.escaneado?'<span style="font-size:.72rem;color:var(--g3)">Ya en cocina</span>':'<button class="btn btn-outline btn-sm" onclick="cancelarOrdenAdmin(\''+o.id+'\')">Cancelar</button>'}</td>
+        <td style="white-space:nowrap"><button class="btn btn-outline btn-sm" onclick="editarOrdenAdmin('${o.id}')">✏️ Editar</button> ${o.escaneado?'<span style="font-size:.72rem;color:var(--g3)">Ya en cocina</span>':'<button class="btn btn-outline btn-sm" onclick="cancelarOrdenAdmin(\''+o.id+'\')">Cancelar</button>'}</td>
       </tr>`).join('');
   });
   // Empleados count — FIX nov 2026 (cuota): antes leía TODO el directorio
@@ -4124,6 +4145,136 @@ window.eliminarOrdenReporte=async function(id){
   await updateDoc(doc(db,'ordenes',id),{estado:'cancelado',cancelado_en:new Date()});
 };
 
+// ── EDITAR PEDIDO (dic 2026) ──
+// Antes solo se podía borrar (cancelar) un pedido. Ahora se puede corregir:
+// comida → buffet sí/no, platillos y extras; desayuno → productos y
+// cantidades. El cargo se recalcula con las mismas reglas de la app del
+// empleado (subsidiado no paga buffet, visita no paga nada) y se guarda
+// quién y cuándo lo editó, además de lo que tenía antes, para auditoría.
+let _eo = null; // { id, orden, esDesayuno, buffet, platillos:Set, extras:Map, desayuno:Map, opcionesPl, opcionesEx, opcionesDes }
+
+window.editarOrdenAdmin = async function(id){
+  try {
+    const snap = await db.collection('ordenes').doc(id).get();
+    if(!snap.exists){ alert('No se encontró el pedido.'); return; }
+    const o = snap.data();
+    const esDesayuno = o.categoria === 'desayuno';
+    if(!desayunoFijoBuf.length || !extrasFijosBuf.length) await cargarConfigFija();
+    _eo = { id: id, orden: o, esDesayuno: esDesayuno };
+    if(esDesayuno){
+      const opciones = desayunoFijoBuf.filter(function(it){ return it.nombre; }).map(function(it){ return { nombre: it.nombre, precio: Number(it.precio)||0 }; });
+      const sel = new Map();
+      (o.desayuno_items||[]).forEach(function(it){
+        sel.set(it.nombre, { nombre: it.nombre, precio: Number(it.precio)||0, cantidad: Number(it.cantidad)||1 });
+        if(!opciones.some(function(x){ return x.nombre === it.nombre; })) opciones.push({ nombre: it.nombre, precio: Number(it.precio)||0 });
+      });
+      _eo.opcionesDes = opciones; _eo.desayuno = sel;
+    } else {
+      let menu = null;
+      try { const ms = await db.collection('menus').doc(o.fecha).get(); menu = ms.exists ? ms.data() : null; } catch(e){}
+      const pls = [];
+      const addPl = function(p){ if(p && pls.indexOf(p) === -1) pls.push(p); };
+      ((menu && menu.platillos)||[]).forEach(addPl);
+      ((menu && menu.grupos_eleccion)||[]).forEach(function(g){ (g.opciones||[]).forEach(addPl); });
+      (o.platillos||[]).forEach(addPl);
+      const exs = [];
+      const addEx = function(e){ if(!e) return; const n = typeof e === 'string' ? e : e.nombre; if(!n || exs.some(function(x){ return x.nombre === n; })) return; exs.push(typeof e === 'string' ? { nombre: e, precio: 0 } : { nombre: n, precio: Number(e.precio)||0, tipo: e.tipo }); };
+      const delComedor = function(ex){ return !ex.comedores || !ex.comedores.length || ex.comedores.indexOf(o.comedor) !== -1; };
+      extrasFijosBuf.filter(delComedor).forEach(addEx);
+      ((menu && menu.extras)||[]).forEach(addEx);
+      (o.extras||[]).forEach(addEx);
+      _eo.opcionesPl = pls; _eo.opcionesEx = exs;
+      _eo.platillos = new Set(o.platillos||[]);
+      _eo.buffet = (o.platillos||[]).length > 0;
+      _eo.extras = new Set((o.extras||[]).map(function(e){ return typeof e === 'string' ? e : e.nombre; }));
+    }
+    const quien = o.tipo === 'visita' ? 'Visita' : (o.subsidiado ? 'Subsidiado' : 'Empleado');
+    document.getElementById('eo-sub').textContent = (o.empleado_nombre||'—') + ' · ' + (esDesayuno ? '🍳 Desayuno' : 'Comida') + ' · ' + fmtF(o.fecha) + ' · ' + quien + (o.escaneado ? ' · ya escaneado' : '');
+    document.getElementById('eo-msg').style.display = 'none';
+    renderEdicionOrden();
+    document.getElementById('modal-editar-orden').style.display = 'flex';
+  } catch(e){
+    console.error('Error al abrir el pedido para editar:', e);
+    alert('No se pudo abrir el pedido. Intenta de nuevo.');
+  }
+};
+
+window.cerrarEdicionOrden = function(){ document.getElementById('modal-editar-orden').style.display = 'none'; _eo = null; };
+
+function calcEdicionOrden(){
+  const o = _eo.orden;
+  if(_eo.esDesayuno){
+    const items = Array.from(_eo.desayuno.values()).filter(function(i){ return i.cantidad > 0; });
+    const total = items.reduce(function(s,i){ return s + i.precio*i.cantidad; }, 0);
+    let subsidio = 0;
+    if(o.tipo === 'visita') subsidio = total;
+    else if(o.subsidiado) subsidio = Math.min(total, pTotal(o));
+    const platillos = [];
+    items.forEach(function(i){ for(let k=0;k<i.cantidad;k++) platillos.push(i.nombre); });
+    return { cambios: { desayuno_items: items, platillos: platillos, extras: [], cargo: total - subsidio, subsidio_empresa: subsidio }, vacio: !items.length };
+  }
+  const platillos = _eo.buffet ? _eo.opcionesPl.filter(function(p){ return _eo.platillos.has(p); }) : [];
+  const extras = _eo.opcionesEx.filter(function(e){ return _eo.extras.has(e.nombre); }).map(function(e){ const r = { nombre: e.nombre, precio: e.precio }; if(e.tipo) r.tipo = e.tipo; return r; });
+  const costoExtras = extras.reduce(function(s,e){ return s + (Number(e.precio)||0); }, 0);
+  const cargo = o.tipo === 'visita' ? 0 : ((platillos.length && !o.subsidiado ? pEmpleado(o) : 0) + costoExtras);
+  return { cambios: { platillos: platillos, extras: extras, cargo: cargo }, vacio: !platillos.length && !extras.length };
+}
+
+function renderEdicionOrden(){
+  const body = document.getElementById('eo-body');
+  const fila = function(attrs, label, derecha){ return '<label style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.4rem 0;border-bottom:1px solid var(--borde2);cursor:pointer"><span style="display:flex;align-items:center;gap:.5rem"><input type="checkbox" '+attrs+' style="width:auto"/>'+escHtml(label)+'</span><span style="font-size:.8rem;color:var(--g2)">'+derecha+'</span></label>'; };
+  let h = '';
+  if(_eo.esDesayuno){
+    h += '<div class="sec-tit" style="font-size:.7rem;font-weight:700;color:var(--g3);text-transform:uppercase;margin:.25rem 0 .4rem">Productos</div>';
+    h += _eo.opcionesDes.map(function(it,i){
+      const c = (_eo.desayuno.get(it.nombre)||{}).cantidad || 0;
+      return '<div style="display:flex;align-items:center;justify-content:space-between;padding:.4rem 0;border-bottom:1px solid var(--borde2)"><span>'+escHtml(it.nombre)+' <span style="font-size:.78rem;color:var(--g3)">$'+it.precio+'</span></span>'+
+        '<span style="display:flex;align-items:center;gap:.4rem"><button type="button" class="btn btn-outline btn-sm" data-eo-des="'+i+'" data-d="-1">−</button><b style="min-width:18px;text-align:center">'+c+'</b><button type="button" class="btn btn-outline btn-sm" data-eo-des="'+i+'" data-d="1">+</button></span></div>';
+    }).join('');
+  } else {
+    h += fila('id="eo-buffet" '+(_eo.buffet?'checked':''), 'Buffet del día', _eo.orden.tipo==='visita' ? 'cortesía' : (_eo.orden.subsidiado ? 'subsidiado' : '$'+pEmpleado(_eo.orden)));
+    if(_eo.buffet){
+      h += '<div style="padding-left:1.4rem">' + _eo.opcionesPl.map(function(p,i){ return fila('data-eo-pl="'+i+'" '+(_eo.platillos.has(p)?'checked':''), p, 'incluido'); }).join('') + '</div>';
+    }
+    h += '<div style="font-size:.7rem;font-weight:700;color:var(--g3);text-transform:uppercase;margin:.9rem 0 .4rem">Extras</div>';
+    h += _eo.opcionesEx.length ? _eo.opcionesEx.map(function(e,i){ return fila('data-eo-ex="'+i+'" '+(_eo.extras.has(e.nombre)?'checked':''), e.nombre, e.precio > 0 ? '+$'+e.precio : 'sin costo'); }).join('') : '<div style="font-size:.8rem;color:var(--g3)">Sin extras disponibles</div>';
+  }
+  body.innerHTML = h;
+  const re = function(){ renderEdicionOrden(); };
+  const b = document.getElementById('eo-buffet');
+  if(b) b.addEventListener('change', function(){ _eo.buffet = b.checked; if(b.checked && !_eo.platillos.size) _eo.opcionesPl.forEach(function(p){ _eo.platillos.add(p); }); re(); });
+  body.querySelectorAll('[data-eo-pl]').forEach(function(inp){ inp.addEventListener('change', function(){ const p = _eo.opcionesPl[+inp.dataset.eoPl]; if(inp.checked) _eo.platillos.add(p); else _eo.platillos.delete(p); if(!_eo.platillos.size) _eo.buffet = false; re(); }); });
+  body.querySelectorAll('[data-eo-ex]').forEach(function(inp){ inp.addEventListener('change', function(){ const n = _eo.opcionesEx[+inp.dataset.eoEx].nombre; if(inp.checked) _eo.extras.add(n); else _eo.extras.delete(n); re(); }); });
+  body.querySelectorAll('[data-eo-des]').forEach(function(btn){ btn.addEventListener('click', function(){ const it = _eo.opcionesDes[+btn.dataset.eoDes]; const cur = _eo.desayuno.get(it.nombre) || { nombre: it.nombre, precio: it.precio, cantidad: 0 }; cur.cantidad = Math.max(0, cur.cantidad + Number(btn.dataset.d)); if(cur.cantidad) _eo.desayuno.set(it.nombre, cur); else _eo.desayuno.delete(it.nombre); re(); }); });
+  document.getElementById('eo-total').textContent = '$' + calcEdicionOrden().cambios.cargo;
+}
+
+window.guardarEdicionOrden = async function(){
+  if(!_eo) return;
+  const msg = document.getElementById('eo-msg');
+  const r = calcEdicionOrden();
+  if(r.vacio){ msg.textContent = 'El pedido quedó vacío. Si ya no aplica, mejor bórralo/cancélalo.'; msg.className = 'msg err'; msg.style.display = 'block'; return; }
+  const o = _eo.orden;
+  const antes = { platillos: o.platillos||[], extras: o.extras||[], cargo: o.cargo||0 };
+  if(_eo.esDesayuno){ antes.desayuno_items = o.desayuno_items||[]; antes.subsidio_empresa = o.subsidio_empresa||0; }
+  const cambios = Object.assign({}, r.cambios, {
+    editado_en: new Date(),
+    editado_por: (auth.currentUser && (auth.currentUser.email || auth.currentUser.uid)) || 'admin',
+    edicion_anterior: antes
+  });
+  const btn = document.getElementById('eo-guardar');
+  btn.disabled = true; btn.textContent = 'Guardando...';
+  try {
+    await db.collection('ordenes').doc(_eo.id).update(cambios);
+    cerrarEdicionOrden();
+  } catch(e){
+    console.error('Error al guardar la edición del pedido:', e);
+    msg.textContent = 'No se pudo guardar. Intenta de nuevo.'; msg.className = 'msg err'; msg.style.display = 'block';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Guardar cambios';
+  }
+};
+
 // ── AUTO-CANCELAR ÓRDENES NO ESCANEADAS (días ya cerrados) ──
 // Regla de negocio: si el empleado no escaneó su gafete, esa comida nunca se cobra.
 // Se le da oportunidad de escanear hasta que el día termine; una vez que el día
@@ -4424,7 +4575,7 @@ function seleccionarDiaMenu(i){
   diaMenuSel = dias[i];
   const data = menusSemanaAdmin[diaMenuSel];
   platillosBuf = (data && data.platillos) ? data.platillos.slice() : [];
-  extrasList = (data && data.extras) ? data.extras.map(e=>({nombre:e.nombre, precio:e.precio})) : [];
+  extrasList = (data && data.extras) ? data.extras.map(e=>({nombre:e.nombre, precio:e.precio, tipo:tipoExtra(e)})) : [];
   gruposEleccionBuf = (data && data.grupos_eleccion) ? data.grupos_eleccion.map(g=>({opciones:[(g.opciones&&g.opciones[0])||'', (g.opciones&&g.opciones[1])||'']})) : [];
 
   const d = new Date(diaMenuSel+'T12:00:00');
@@ -4453,8 +4604,11 @@ function renderMenuEditorForm(data){
     '<div class="campo"><label>Grupos "elige 1 de 2" (opcional)</label><div id="lista-grupos"></div>'+
     '<button class="btn btn-outline btn-sm" id="btn-add-grupo" type="button" style="margin-top:.4rem">+ Agregar grupo de elección</button>'+
     '<div style="font-size:.75rem;color:var(--g3);margin-top:.35rem">Úsalo cuando hay 2 guisados y el empleado solo puede llevar uno, ej. "Sopa de fideo" o "Crema de brócoli". El resto de platillos de arriba se mantiene igual (incluidos, con opción de quitarlos).</div></div>'+
-    '<div class="campo"><label>Extras con costo adicional</label><div id="lista-extras"></div>'+
-    '<button class="btn btn-outline btn-sm" id="btn-add-extra" type="button" style="margin-top:.4rem">+ Agregar extra</button></div>'+
+    '<div class="campo"><label>Extras sin costo</label><div id="lista-extras-sincosto"></div>'+
+    '<button class="btn btn-outline btn-sm" id="btn-add-extra-sincosto" type="button" style="margin-top:.4rem">+ Agregar extra sin costo</button>'+
+    '<div style="font-size:.75rem;color:var(--g3);margin-top:.35rem">Van incluidos con el buffet (ej. salsa, tortillas). En la app salen en su propia sección y no suman al total.</div></div>'+
+    '<div class="campo"><label>A la carta (con costo)</label><div id="lista-extras"></div>'+
+    '<button class="btn btn-outline btn-sm" id="btn-add-extra" type="button" style="margin-top:.4rem">+ Agregar a la carta</button></div>'+
     '<div class="msg" id="menu-msg"></div>'+
     '<div style="display:flex;gap:.75rem;margin-top:1.25rem;flex-wrap:wrap">'+
     '<button class="btn btn-v" id="btn-guardar-menu">Guardar menú</button>'+
@@ -4466,7 +4620,8 @@ function renderMenuEditorForm(data){
   renderListaExtras();
   document.getElementById('btn-add-platillo').addEventListener('click', function(){ platillosBuf.push(''); renderListaPlatillos(); });
   document.getElementById('btn-add-grupo').addEventListener('click', function(){ gruposEleccionBuf.push({opciones:['','']}); renderListaGrupos(); });
-  document.getElementById('btn-add-extra').addEventListener('click', function(){ extrasList.push({nombre:'',precio:0}); renderListaExtras(); });
+  document.getElementById('btn-add-extra').addEventListener('click', function(){ extrasList.push({nombre:'',precio:0,tipo:'carta'}); renderListaExtras(); });
+  document.getElementById('btn-add-extra-sincosto').addEventListener('click', function(){ extrasList.push({nombre:'',precio:0,tipo:'sin_costo'}); renderListaExtras(); });
   document.getElementById('btn-guardar-menu').addEventListener('click', guardarMenuDia);
   document.getElementById('btn-borrar-menu').addEventListener('click', borrarMenuDia);
 }
@@ -4511,22 +4666,42 @@ function renderListaPlatillos(){
   });
 }
 
+// CAMBIO dic 2026: los extras del día se separan en dos grupos —
+// "sin costo" (incluidos con el buffet, precio siempre 0) y "a la carta"
+// (con precio). Se guardan en el mismo arreglo menus/{fecha}.extras con un
+// campo tipo:'sin_costo'|'carta'. Los menús viejos sin ese campo se
+// clasifican por precio (0 = sin costo), así nada de lo ya capturado cambia.
+function tipoExtra(e){ return (e && e.tipo) ? e.tipo : ((Number(e && e.precio) > 0) ? 'carta' : 'sin_costo'); }
+
 function renderListaExtras(){
-  const cont = document.getElementById('lista-extras');
-  if(!cont) return;
-  cont.innerHTML = extrasList.length ? extrasList.map(function(ex,i){
-    return '<div class="fila-editor"><input type="text" class="input-extra-nombre" data-i="'+i+'" placeholder="Ej. Postre" value="'+escHtml(ex.nombre)+'"/>'+
-      '<input type="number" class="input-extra-precio" data-i="'+i+'" placeholder="$" min="0" step="1" value="'+(ex.precio||0)+'"/>'+
-      '<button class="btn-quitar" data-i="'+i+'" type="button" title="Quitar">✕</button></div>';
-  }).join('') : '<div style="font-size:.8rem;color:var(--g3);padding:.4rem 0 .2rem">Sin extras (opcional)</div>';
-  cont.querySelectorAll('.input-extra-nombre').forEach(function(inp){
-    inp.addEventListener('input', function(e){ extrasList[+e.target.dataset.i].nombre = e.target.value; });
-  });
-  cont.querySelectorAll('.input-extra-precio').forEach(function(inp){
-    inp.addEventListener('input', function(e){ extrasList[+e.target.dataset.i].precio = Number(e.target.value)||0; });
-  });
-  cont.querySelectorAll('.btn-quitar').forEach(function(btn){
-    btn.addEventListener('click', function(e){ extrasList.splice(+e.target.dataset.i,1); renderListaExtras(); });
+  const contC = document.getElementById('lista-extras');
+  const contS = document.getElementById('lista-extras-sincosto');
+  if(!contC || !contS) return;
+  const filas = function(tipo){
+    const items = [];
+    extrasList.forEach(function(ex,i){ if(tipoExtra(ex)===tipo) items.push({ex:ex,i:i}); });
+    return items;
+  };
+  const carta = filas('carta'), sinCosto = filas('sin_costo');
+  contC.innerHTML = carta.length ? carta.map(function(it){
+    return '<div class="fila-editor"><input type="text" class="input-extra-nombre" data-i="'+it.i+'" placeholder="Ej. Postre" value="'+escHtml(it.ex.nombre)+'"/>'+
+      '<input type="number" class="input-extra-precio" data-i="'+it.i+'" placeholder="$" min="0" step="1" value="'+(it.ex.precio||0)+'"/>'+
+      '<button class="btn-quitar" data-i="'+it.i+'" type="button" title="Quitar">✕</button></div>';
+  }).join('') : '<div style="font-size:.8rem;color:var(--g3);padding:.4rem 0 .2rem">Sin productos a la carta (opcional)</div>';
+  contS.innerHTML = sinCosto.length ? sinCosto.map(function(it){
+    return '<div class="fila-editor"><input type="text" class="input-extra-nombre" data-i="'+it.i+'" placeholder="Ej. Salsa verde" value="'+escHtml(it.ex.nombre)+'"/>'+
+      '<button class="btn-quitar" data-i="'+it.i+'" type="button" title="Quitar">✕</button></div>';
+  }).join('') : '<div style="font-size:.8rem;color:var(--g3);padding:.4rem 0 .2rem">Sin extras sin costo (opcional)</div>';
+  [contC, contS].forEach(function(cont){
+    cont.querySelectorAll('.input-extra-nombre').forEach(function(inp){
+      inp.addEventListener('input', function(e){ extrasList[+e.target.dataset.i].nombre = e.target.value; });
+    });
+    cont.querySelectorAll('.input-extra-precio').forEach(function(inp){
+      inp.addEventListener('input', function(e){ extrasList[+e.target.dataset.i].precio = Number(e.target.value)||0; });
+    });
+    cont.querySelectorAll('.btn-quitar').forEach(function(btn){
+      btn.addEventListener('click', function(e){ extrasList.splice(+e.target.dataset.i,1); renderListaExtras(); });
+    });
   });
 }
 
@@ -4540,8 +4715,9 @@ async function guardarMenuDia(){
     .map(function(g){ return { opciones: (g.opciones||[]).map(function(o){ return (o||'').trim(); }).filter(Boolean) }; })
     .filter(function(g){ return g.opciones.length === 2; });
   const extrasLimpios = extrasList
-    .map(function(e){ return { nombre:(e.nombre||'').trim(), precio:Number(e.precio)||0 }; })
+    .map(function(e){ const t = tipoExtra(e); return { nombre:(e.nombre||'').trim(), precio: t==='sin_costo' ? 0 : (Number(e.precio)||0), tipo: t }; })
     .filter(function(e){ return e.nombre; });
+  if(extrasLimpios.some(function(e){ return e.tipo==='carta' && !(e.precio>0); })){ mostrarMsg('Cada producto a la carta necesita un precio mayor a $0 (si no cuesta, ponlo en "Extras sin costo").', false); return; }
 
   if(!nombre){ mostrarMsg('Ponle un nombre al menú de este día.', false); return; }
   if(!platillosLimpios.length){ mostrarMsg('Agrega al menos un platillo.', false); return; }
@@ -4559,7 +4735,7 @@ async function guardarMenuDia(){
     menusSemanaAdmin[diaMenuSel] = menuData;
     platillosBuf = platillosLimpios.slice();
     gruposEleccionBuf = gruposLimpios.map(function(g){ return {opciones: g.opciones.slice()}; });
-    extrasList = extrasLimpios.map(function(e){ return {nombre:e.nombre, precio:e.precio}; });
+    extrasList = extrasLimpios.map(function(e){ return {nombre:e.nombre, precio:e.precio, tipo:e.tipo}; });
     mostrarMsg('Menú guardado correctamente.', true);
     renderDiaSelectorAdmin();
     const badge = document.getElementById('menu-editor-badge');
@@ -4803,7 +4979,7 @@ async function aplicarCambiosMenuSemana(){
       badge.className = 'badge ' + (tieneMenu ? 'badge-v' : 'badge-g');
       platillosBuf = (data && data.platillos) ? data.platillos.slice() : [];
       gruposEleccionBuf = (data && data.grupos_eleccion) ? data.grupos_eleccion.map(function(g){ return {opciones:[(g.opciones&&g.opciones[0])||'', (g.opciones&&g.opciones[1])||'']}; }) : [];
-      extrasList = (data && data.extras) ? data.extras.map(function(e){ return {nombre:e.nombre, precio:e.precio}; }) : [];
+      extrasList = (data && data.extras) ? data.extras.map(function(e){ return {nombre:e.nombre, precio:e.precio, tipo:tipoExtra(e)}; }) : [];
       renderMenuEditorForm(data);
     }
   } catch(err){
@@ -5106,6 +5282,8 @@ function calcularVisitasPeriodo(docsRaw, comedorFiltro){
     return o.tipo === 'visita' && o.estado !== 'cancelado' && o.escaneado &&
       (comedorFiltro === 'todos' || o.comedor === comedorFiltro);
   }).map(function(o){
+    // Visita que pidió desayuno (dic 2026): vale lo que suman sus productos.
+    if (o.categoria === 'desayuno') return Object.assign({}, o, { costo_extras: 0, valor_empresa: valorDesayunoVisita(o) });
     const tuvoBuffet = (o.platillos||[]).length > 0;
     const costoExtras = (o.extras||[]).reduce(function(s,e){ return s+(Number(e&&e.precio)||0); },0);
     return Object.assign({}, o, { costo_extras: costoExtras, valor_empresa: (tuvoBuffet?pTotal(o):0)+costoExtras });
@@ -5448,6 +5626,7 @@ function renderizarReporte(){
     o.tipo === 'visita' && o.estado !== 'cancelado' && o.escaneado &&
     (_repComedor === 'todos' || o.comedor === _repComedor)
   ).map(o=>{
+    if (o.categoria === 'desayuno') return Object.assign({}, o, { costo_extras: 0, valor_empresa: valorDesayunoVisita(o) });
     const tuvoBuffet = (o.platillos||[]).length > 0;
     const costoExtras = (o.extras||[]).reduce((s,e)=>s+(Number(e&&e.precio)||0),0);
     return Object.assign({}, o, { costo_extras: costoExtras, valor_empresa: (tuvoBuffet?pTotal(o):0)+costoExtras });
@@ -5599,7 +5778,7 @@ function renderizarReporte(){
             <td style="padding:.65rem .75rem;text-align:right;font-weight:600;color:var(--negro)">$${d.pago_empleado}.00</td>
             <td style="padding:.65rem .75rem;text-align:right;color:var(--v)">$${d.subsidio_empresa}.00</td>
             <td style="padding:.65rem .75rem;text-align:right;font-weight:700;color:var(--negro)">$${d.total_dia}.00</td>
-            <td style="padding:.65rem .75rem;text-align:center">${d.id ? '<button class="btn btn-outline btn-sm" style="color:var(--rojo);border-color:var(--rojo)" onclick="eliminarOrdenReporte(\''+d.id+'\')">🗑 Borrar</button>' : ''}</td>
+            <td style="padding:.65rem .75rem;text-align:center">${d.id ? '<button class="btn btn-outline btn-sm" onclick="editarOrdenAdmin(\''+d.id+'\')">✏️ Editar</button> <button class="btn btn-outline btn-sm" style="color:var(--rojo);border-color:var(--rojo)" onclick="eliminarOrdenReporte(\''+d.id+'\')">🗑 Borrar</button>' : ''}</td>
           </tr>`;
     });
 
@@ -5766,7 +5945,7 @@ function renderizarReporteDesayunos(body, desde, hasta, tipo, d0, d1){
             <td style="padding:.65rem .75rem;text-align:right;font-weight:600;color:var(--negro)">$${d.pago_empleado}.00</td>
             <td style="padding:.65rem .75rem;text-align:right;color:${d.subsidio_empresa?'var(--v)':'var(--g3)'}">${d.subsidio_empresa?('$'+d.subsidio_empresa+'.00'):'—'}</td>
             <td style="padding:.65rem .75rem;text-align:right;font-weight:700;color:var(--negro)">$${d.total_dia}.00</td>
-            <td style="padding:.65rem .75rem;text-align:center">${d.id ? '<button class="btn btn-outline btn-sm" style="color:var(--rojo);border-color:var(--rojo)" onclick="eliminarOrdenReporte(\''+d.id+'\')">🗑 Borrar</button>' : ''}</td>
+            <td style="padding:.65rem .75rem;text-align:center">${d.id ? '<button class="btn btn-outline btn-sm" onclick="editarOrdenAdmin(\''+d.id+'\')">✏️ Editar</button> <button class="btn btn-outline btn-sm" style="color:var(--rojo);border-color:var(--rojo)" onclick="eliminarOrdenReporte(\''+d.id+'\')">🗑 Borrar</button>' : ''}</td>
           </tr>`;
     });
 
@@ -6628,7 +6807,7 @@ function renderizarPendientes(){
       + '<td style="padding:.5rem .75rem;color:var(--g3)">'+DS3[dt.getDay()]+' '+dt.getDate()+' '+MS3[dt.getMonth()]+'</td>'
       + '<td style="padding:.5rem .75rem">'+escHtml((o.platillos||[]).join(', ')||'—')+'</td>'
       + '<td style="padding:.5rem .75rem;color:var(--naranja)">'+escHtml((o.extras||[]).map(function(e){ return e.nombre||e; }).join(', ')||'—')+'</td>'
-      + '<td style="padding:.5rem .75rem;text-align:center">'+(o.id ? '<button class="btn btn-outline btn-sm" style="color:var(--rojo);border-color:var(--rojo)" onclick="eliminarOrdenReporte(\''+o.id+'\')">🗑 Borrar</button>' : '')+'</td>'
+      + '<td style="padding:.5rem .75rem;text-align:center">'+(o.id ? '<button class="btn btn-outline btn-sm" onclick="editarOrdenAdmin(\''+o.id+'\')">✏️ Editar</button> <button class="btn btn-outline btn-sm" style="color:var(--rojo);border-color:var(--rojo)" onclick="eliminarOrdenReporte(\''+o.id+'\')">🗑 Borrar</button>' : '')+'</td>'
       + '</tr>';
   });
   html += '</tbody></table>';
