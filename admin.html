@@ -36,6 +36,7 @@
 <style>
 :root{
   --v:#5C6B4A;
+  --v2:#4A573B;
   --vl:#E8C84A;
   --crema:#F5F0E8;
   --salvia:#8FA882;
@@ -4609,7 +4610,7 @@ function tarjetaAnuncio(clave, num, a, imgInicial){
   el.innerHTML =
     '<div class="card-head"><span class="card-titulo">Anuncio '+num+'</span><span class="an-estado" style="font-size:.8rem;font-weight:600"></span></div>'+
     '<div class="card-body">'+
-      '<div class="campo"><label>Imagen<input class="an-file" type="file" accept="image/*"/></label>'+
+      '<div class="campo"><label>Imagen</label><input class="an-file" type="file" accept="image/*"/><button type="button" class="btn btn-outline btn-sm an-elegir">Elegir imagen</button>'+
         '<div class="an-img-caja" style="display:none;align-items:flex-end;gap:.8rem;margin-top:.6rem"><img class="an-mini" alt="Imagen del anuncio" style="max-width:180px;max-height:180px;border-radius:8px;border:1px solid var(--borde)"/>'+
         '<button type="button" class="btn btn-outline btn-sm an-noimg">Quitar imagen</button></div></div>'+
       '<div class="campo"><label>Título (opcional)<input class="an-titulo" type="text" maxlength="60" placeholder="Ej. Mañana hay pozole" value="'+escHtml(v.titulo)+'"/></label></div>'+
@@ -4632,6 +4633,7 @@ function tarjetaAnuncio(clave, num, a, imgInicial){
   const q = function(s){ return el.querySelector(s); };
   let guardado = a, img = imgInicial||'', imgId = img ? a.img : '';
   function pintarImg(){
+    q('.an-elegir').textContent = img ? 'Cambiar imagen' : 'Elegir imagen';
     q('.an-img-caja').style.display = img ? 'flex' : 'none';
     if(img) q('.an-mini').src = img; else q('.an-mini').removeAttribute('src');
   }
@@ -4645,6 +4647,7 @@ function tarjetaAnuncio(clave, num, a, imgInicial){
       msg(err.message==='peso' ? 'La imagen pesa demasiado. Prueba con otra.' : 'No se pudo abrir esa imagen. Usa JPG o PNG.', false);
     } finally { pub.disabled = false; e.target.value=''; }
   });
+  q('.an-elegir').addEventListener('click', function(){ q('.an-file').click(); });
   q('.an-noimg').addEventListener('click', function(){ img=''; imgId=''; pintarImg(); });
   function pintar(){
     q('.an-estado').textContent = anunEstado(guardado);
