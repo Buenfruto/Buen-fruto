@@ -301,9 +301,14 @@ input[type=file]{display:none}
 /* ANUNCIOS */
 .anun-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:400;align-items:center;justify-content:center;padding:1.5rem}
 .anun-bg.on{display:flex}
-.anun-box{position:relative;background:#fff;border-radius:20px;padding:1.75rem 1.5rem 1.6rem;width:100%;max-width:370px;max-height:80vh;overflow-y:auto;box-shadow:0 24px 64px rgba(0,0,0,.3)}
-.anun-x{position:absolute;top:.6rem;right:.6rem;width:44px;height:44px;border:none;border-radius:50%;background:#F5F0E8;color:#3E4A31;font-size:1.15rem;line-height:1;cursor:pointer}
-.anun-tit{font-family:'Cormorant Garamond',serif;font-size:1.55rem;font-weight:700;line-height:1.15;color:#3E4A31;padding-right:3rem;min-height:1.8rem;overflow-wrap:anywhere}
+.anun-box{position:relative;background:#fff;border-radius:20px;width:100%;max-width:400px;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.3)}
+.anun-scroll{max-height:84vh;overflow-y:auto}
+.anun-img{display:block;width:100%;max-height:84vh;object-fit:contain;background:#fff}
+.anun-img[hidden],.anun-cuerpo[hidden]{display:none}
+.anun-cuerpo{padding:1.4rem 1.5rem 1.6rem}
+.anun-x{box-shadow:0 1px 6px rgba(0,0,0,.35);z-index:1;position:absolute;top:.6rem;right:.6rem;width:44px;height:44px;border:none;border-radius:50%;background:#F5F0E8;color:#3E4A31;font-size:1.15rem;line-height:1;cursor:pointer}
+.anun-tit{font-family:'Cormorant Garamond',serif;font-size:1.55rem;font-weight:700;line-height:1.15;color:#3E4A31;overflow-wrap:anywhere}
+.anun-img[hidden]+.anun-cuerpo .anun-tit{padding-right:2.75rem;min-height:1.8rem}
 .anun-txt{font-size:.95rem;line-height:1.5;color:#3E4A31;margin-top:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 </head>
@@ -1046,11 +1051,16 @@ input[type=file]{display:none}
 </div>
 
 <!-- ANUNCIO -->
-<div class="anun-bg" id="anun-bg" role="dialog" aria-modal="true" aria-labelledby="anun-tit">
+<div class="anun-bg" id="anun-bg" role="dialog" aria-modal="true" aria-label="Anuncio">
   <div class="anun-box">
     <button class="anun-x" id="anun-x" type="button" aria-label="Cerrar anuncio">✕</button>
-    <div class="anun-tit" id="anun-tit"></div>
-    <div class="anun-txt" id="anun-txt"></div>
+    <div class="anun-scroll">
+      <img class="anun-img" id="anun-img" alt="" hidden/>
+      <div class="anun-cuerpo" id="anun-cuerpo">
+        <div class="anun-tit" id="anun-tit"></div>
+        <div class="anun-txt" id="anun-txt"></div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -4526,11 +4536,43 @@ async function guardarExtrasFijos(){
 // revisarAnuncios ahí). Cada tarjeta guarda solo su propio campo, así que
 // publicar una no se lleva cambios a medias de la otra.
 let _anunListos = false;
+function pintarAnuncio(titulo, texto, img) {
+  const im = document.getElementById('anun-img');
+  im.hidden = !img;
+  if (img) im.src = img; else im.removeAttribute('src');
+  im.alt = titulo || 'Anuncio';
+  document.getElementById('anun-tit').textContent = titulo || '';
+  document.getElementById('anun-txt').textContent = texto || '';
+  document.getElementById('anun-txt').style.display = texto ? '' : 'none';
+  document.getElementById('anun-cuerpo').hidden = !(titulo || texto);
+  document.getElementById('anun-bg').classList.add('on');
+}
+// Reduce la foto a un tamaño de celular y la guarda como JPEG dentro de
+// Firestore (el límite por documento es 1 MB; aquí se queda bajo ~300 KB para
+// que baje rápido con datos móviles). No usa Firebase Storage.
+function comprimirImgAnuncio(file){
+  return new Promise(function(ok, no){
+    const url = URL.createObjectURL(file), im = new Image();
+    im.onerror = function(){ URL.revokeObjectURL(url); no(new Error('formato')); };
+    im.onload = function(){
+      URL.revokeObjectURL(url);
+      let lado = Math.min(1, 1080/im.naturalWidth, 1600/im.naturalHeight), out = '';
+      for(let v=0; v<5; v++, lado*=.8){
+        const c = document.createElement('canvas');
+        c.width = Math.max(1,Math.round(im.naturalWidth*lado)); c.height = Math.max(1,Math.round(im.naturalHeight*lado));
+        const x = c.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(im,0,0,c.width,c.height);
+        for(const cal of [.85,.75,.65]){ out = c.toDataURL('image/jpeg',cal); if(out.length <= 400000) return ok(out); }
+      }
+      if(out.length <= 900000) ok(out); else no(new Error('peso'));
+    };
+    im.src = url;
+  });
+}
 function anunFinAdmin(inicio, dias){
   const d = new Date(inicio+'T12:00:00'); d.setDate(d.getDate()+Number(dias)-1); return fechaLocal(d);
 }
 function anunEstado(a){
-  if(!a || !(a.titulo||a.texto)) return 'Vacío';
+  if(!a || !(a.titulo||a.texto||a.img)) return 'Vacío';
   if(!a.activo) return 'Apagado';
   const h = hoy(), fin = anunFinAdmin(a.inicio, a.dias);
   if(h > fin) return 'Terminó el '+fmtFecha(fin);
@@ -4544,15 +4586,21 @@ async function cargarAnuncios(){
   try {
     const snap = await db.collection('config').doc('anuncios').get();
     const d = snap.exists ? snap.data() : {};
+    const imgs = await Promise.all(['a1','a2'].map(async function(k){
+      if(!d[k] || !d[k].img) return '';
+      const s = await db.collection('config').doc('anuncio_img_'+k).get();
+      return s.exists && s.data().id===d[k].img && /^data:image\//.test(s.data().data||'') ? s.data().data : '';
+    }));
+    if(_anunListos) return;
     cont.innerHTML = '';
-    ['a1','a2'].forEach(function(k,i){ cont.appendChild(tarjetaAnuncio(k, i+1, d[k]||null)); });
+    ['a1','a2'].forEach(function(k,i){ cont.appendChild(tarjetaAnuncio(k, i+1, d[k]||null, imgs[i])); });
     _anunListos = true;
   } catch(e){
     console.error('Error al cargar anuncios:', e);
     cont.innerHTML = '<div class="msg err">No se pudieron cargar los anuncios. Cambia de pestaña y vuelve a entrar para reintentar.</div>';
   }
 }
-function tarjetaAnuncio(clave, num, a){
+function tarjetaAnuncio(clave, num, a, imgInicial){
   const v = a || { titulo:'', texto:'', inicio:hoy(), dias:3, frecuencia:'dia', comedores:[], activo:false };
   const el = document.createElement('div');
   el.className = 'card'; el.id = 'anun-'+clave;
@@ -4561,8 +4609,11 @@ function tarjetaAnuncio(clave, num, a){
   el.innerHTML =
     '<div class="card-head"><span class="card-titulo">Anuncio '+num+'</span><span class="an-estado" style="font-size:.8rem;font-weight:600"></span></div>'+
     '<div class="card-body">'+
-      '<div class="campo"><label>Título<input class="an-titulo" type="text" maxlength="60" placeholder="Ej. Mañana hay pozole" value="'+escHtml(v.titulo)+'"/></label></div>'+
-      '<div class="campo"><label>Mensaje<textarea class="an-texto" maxlength="500" placeholder="Lo que va a leer el empleado">'+escHtml(v.texto)+'</textarea></label></div>'+
+      '<div class="campo"><label>Imagen<input class="an-file" type="file" accept="image/*"/></label>'+
+        '<div class="an-img-caja" style="display:none;align-items:flex-end;gap:.8rem;margin-top:.6rem"><img class="an-mini" alt="Imagen del anuncio" style="max-width:180px;max-height:180px;border-radius:8px;border:1px solid var(--borde)"/>'+
+        '<button type="button" class="btn btn-outline btn-sm an-noimg">Quitar imagen</button></div></div>'+
+      '<div class="campo"><label>Título (opcional)<input class="an-titulo" type="text" maxlength="60" placeholder="Ej. Mañana hay pozole" value="'+escHtml(v.titulo)+'"/></label></div>'+
+      '<div class="campo"><label>Mensaje (opcional)<textarea class="an-texto" maxlength="500" placeholder="Lo que va a leer el empleado">'+escHtml(v.texto)+'</textarea></label></div>'+
       '<div style="display:flex;flex-wrap:wrap;gap:1rem">'+
         '<div class="campo" style="flex:1 1 150px"><label>Desde<input class="an-inicio" type="date" value="'+escHtml(v.inicio)+'"/></label></div>'+
         '<div class="campo" style="flex:1 1 110px"><label>Cuántos días<input class="an-dias" type="number" min="1" max="365" step="1" value="'+escHtml(v.dias)+'"/></label></div>'+
@@ -4579,7 +4630,22 @@ function tarjetaAnuncio(clave, num, a){
       '</div><div class="msg an-msg"></div>'+
     '</div>';
   const q = function(s){ return el.querySelector(s); };
-  let guardado = a;
+  let guardado = a, img = imgInicial||'', imgId = img ? a.img : '';
+  function pintarImg(){
+    q('.an-img-caja').style.display = img ? 'flex' : 'none';
+    if(img) q('.an-mini').src = img; else q('.an-mini').removeAttribute('src');
+  }
+  q('.an-file').addEventListener('change', async function(e){
+    const f = e.target.files[0]; if(!f) return;
+    const pub = q('.an-pub'); pub.disabled = true;
+    try {
+      img = await comprimirImgAnuncio(f); imgId = Date.now().toString(36);
+      pintarImg(); q('.an-msg').className='msg an-msg';
+    } catch(err){
+      msg(err.message==='peso' ? 'La imagen pesa demasiado. Prueba con otra.' : 'No se pudo abrir esa imagen. Usa JPG o PNG.', false);
+    } finally { pub.disabled = false; e.target.value=''; }
+  });
+  q('.an-noimg').addEventListener('click', function(){ img=''; imgId=''; pintarImg(); });
   function pintar(){
     q('.an-estado').textContent = anunEstado(guardado);
     const vigente = !!(guardado && guardado.activo && hoy() <= anunFinAdmin(guardado.inicio, guardado.dias));
@@ -4590,7 +4656,11 @@ function tarjetaAnuncio(clave, num, a){
   async function guardar(datos, texto){
     const bs = el.querySelectorAll('button'); bs.forEach(function(b){ b.disabled=true; });
     try {
-      await db.collection('config').doc('anuncios').set({ [clave]: datos }, { merge:true });
+      // Imagen y anuncio se guardan juntos: o entran los dos o ninguno.
+      const lote = db.batch(), refImg = db.collection('config').doc('anuncio_img_'+clave);
+      if(datos.img && datos.img !== (guardado && guardado.img)) lote.set(refImg, { id: datos.img, data: img });
+      lote.set(db.collection('config').doc('anuncios'), { [clave]: datos }, { merge:true });
+      await lote.commit();
       guardado = datos; pintar(); msg(texto(), true);
     } catch(e){
       console.error('Error al guardar anuncio:', e);
@@ -4599,9 +4669,9 @@ function tarjetaAnuncio(clave, num, a){
   }
   q('.an-pub').addEventListener('click', function(){
     const marc = Array.from(el.querySelectorAll('.an-com')).filter(function(c){ return c.checked; }).map(function(c){ return c.value; });
-    const d = { activo:true, titulo:q('.an-titulo').value.trim(), texto:q('.an-texto').value.trim(), inicio:q('.an-inicio').value,
+    const d = { activo:true, titulo:q('.an-titulo').value.trim(), texto:q('.an-texto').value.trim(), img:imgId, inicio:q('.an-inicio').value,
       dias:Number(q('.an-dias').value), frecuencia:q('.an-frec').value, comedores: marc.length===COMEDORES_EF.length ? [] : marc };
-    if(!d.titulo && !d.texto) return msg('Escribe un título o un mensaje.', false);
+    if(!d.titulo && !d.texto && !d.img) return msg('Pon una imagen, un título o un mensaje.', false);
     if(!d.inicio) return msg('Elige desde qué día sale.', false);
     if(!Number.isInteger(d.dias) || d.dias<1 || d.dias>365) return msg('Los días deben ser un número entero entre 1 y 365.', false);
     if(!marc.length) return msg('Marca al menos un comedor.', false);
@@ -4609,14 +4679,12 @@ function tarjetaAnuncio(clave, num, a){
     guardar(d, function(){ return 'Listo. '+anunEstado(d)+'.'; });
   });
   q('.an-off').addEventListener('click', function(){
-    guardar(Object.assign({}, guardado, { activo:false }), function(){ return 'Ya no sale en la app. El texto se queda aquí por si lo quieres volver a publicar.'; });
+    guardar(Object.assign({}, guardado, { activo:false }), function(){ return 'Ya no sale en la app. El anuncio se queda aquí por si lo quieres volver a publicar.'; });
   });
   q('.an-ver').addEventListener('click', function(){
-    document.getElementById('anun-tit').textContent = q('.an-titulo').value.trim();
-    document.getElementById('anun-txt').textContent = q('.an-texto').value.trim();
-    document.getElementById('anun-bg').classList.add('on');
+    pintarAnuncio(q('.an-titulo').value.trim(), q('.an-texto').value.trim(), img);
   });
-  pintar();
+  pintar(); pintarImg();
   return el;
 }
 document.getElementById('anun-x').addEventListener('click', function(){ document.getElementById('anun-bg').classList.remove('on'); });

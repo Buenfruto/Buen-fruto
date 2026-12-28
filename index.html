@@ -251,9 +251,14 @@ html,body{height:100%;font-family:'Inter',system-ui,sans-serif;background:var(--
 /* ANUNCIOS */
 .anun-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:400;align-items:center;justify-content:center;padding:1.5rem}
 .anun-bg.on{display:flex}
-.anun-box{position:relative;background:#fff;border-radius:20px;padding:1.75rem 1.5rem 1.6rem;width:100%;max-width:370px;max-height:80vh;overflow-y:auto;box-shadow:0 24px 64px rgba(0,0,0,.3)}
-.anun-x{position:absolute;top:.6rem;right:.6rem;width:44px;height:44px;border:none;border-radius:50%;background:#F5F0E8;color:#3E4A31;font-size:1.15rem;line-height:1;cursor:pointer}
-.anun-tit{font-family:'Cormorant Garamond',serif;font-size:1.55rem;font-weight:700;line-height:1.15;color:#3E4A31;padding-right:3rem;min-height:1.8rem;overflow-wrap:anywhere}
+.anun-box{position:relative;background:#fff;border-radius:20px;width:100%;max-width:400px;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.3)}
+.anun-scroll{max-height:84vh;overflow-y:auto}
+.anun-img{display:block;width:100%;max-height:84vh;object-fit:contain;background:#fff}
+.anun-img[hidden],.anun-cuerpo[hidden]{display:none}
+.anun-cuerpo{padding:1.4rem 1.5rem 1.6rem}
+.anun-x{box-shadow:0 1px 6px rgba(0,0,0,.35);z-index:1;position:absolute;top:.6rem;right:.6rem;width:44px;height:44px;border:none;border-radius:50%;background:#F5F0E8;color:#3E4A31;font-size:1.15rem;line-height:1;cursor:pointer}
+.anun-tit{font-family:'Cormorant Garamond',serif;font-size:1.55rem;font-weight:700;line-height:1.15;color:#3E4A31;overflow-wrap:anywhere}
+.anun-img[hidden]+.anun-cuerpo .anun-tit{padding-right:2.75rem;min-height:1.8rem}
 .anun-txt{font-size:.95rem;line-height:1.5;color:#3E4A31;margin-top:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 </head>
@@ -409,11 +414,16 @@ html,body{height:100%;font-family:'Inter',system-ui,sans-serif;background:var(--
 </div>
 
 <!-- ANUNCIO -->
-<div class="anun-bg" id="anun-bg" role="dialog" aria-modal="true" aria-labelledby="anun-tit">
+<div class="anun-bg" id="anun-bg" role="dialog" aria-modal="true" aria-label="Anuncio">
   <div class="anun-box">
     <button class="anun-x" id="anun-x" type="button" aria-label="Cerrar anuncio">✕</button>
-    <div class="anun-tit" id="anun-tit"></div>
-    <div class="anun-txt" id="anun-txt"></div>
+    <div class="anun-scroll">
+      <img class="anun-img" id="anun-img" alt="" hidden/>
+      <div class="anun-cuerpo" id="anun-cuerpo">
+        <div class="anun-tit" id="anun-tit"></div>
+        <div class="anun-txt" id="anun-txt"></div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -886,10 +896,12 @@ auth.onAuthStateChanged(function(user) {
 
 // ── ANUNCIOS (los publica el admin, config/anuncios) ──
 // config/anuncios = { a1:{...}, a2:{...} }, cada uno con
-// { activo, titulo, texto, inicio:'YYYY-MM-DD', dias, frecuencia, comedores }
+// { activo, titulo, texto, img, inicio:'YYYY-MM-DD', dias, frecuencia, comedores }
+// La imagen va aparte (config/anuncio_img_a1 y _a2 = { id, data }) y solo se
+// baja si a ese empleado sí le toca ver el anuncio.
 // Se lee una vez al abrir (no en vivo) para gastar solo 1 lectura y para no
 // interrumpir a alguien que ya está pidiendo. Si falla, la app sigue normal.
-let _anunCola = [], _anunActual = null, _anunCerrados = {}, _anunUltima = 0, _anunOcultaDesde = 0;
+let _anunTurno = 0, _anunCola = [], _anunActual = null, _anunCerrados = {}, _anunUltima = 0, _anunOcultaDesde = 0;
 function anunFin(a) {
   const d = new Date(a.inicio + 'T12:00:00');
   d.setDate(d.getDate() + Number(a.dias) - 1);
@@ -899,13 +911,13 @@ function anunFin(a) {
 // texto o la fecha de inicio, cuenta como anuncio nuevo. Va por usuario
 // porque un mismo celular puede usarse con más de una cuenta.
 function anunClave(a) {
-  const s = [a.titulo, a.texto, a.inicio].join('|');
+  const s = [a.titulo, a.texto, a.inicio, a.img || ''].join('|');
   let h = 5381;
   for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
   return 'bf_anun_' + (auth.currentUser ? auth.currentUser.uid : '') + '_' + h.toString(36);
 }
 function anunToca(a) {
-  if (!a || !a.activo || !(a.titulo || a.texto) || !a.inicio || !(Number(a.dias) > 0)) return false;
+  if (!a || !a.activo || !(a.titulo || a.texto || a.img) || !a.inicio || !(Number(a.dias) > 0)) return false;
   const h = hoy();
   if (h < a.inicio || h > anunFin(a)) return false;
   if (Array.isArray(a.comedores) && a.comedores.length && a.comedores.indexOf(perfil.comedor) === -1) return false;
@@ -923,17 +935,43 @@ async function revisarAnuncios() {
     const snap = await db.collection('config').doc('anuncios').get();
     if (!auth.currentUser || auth.currentUser.uid !== uid || _anunActual) return;
     const d = snap.exists ? snap.data() : {};
-    _anunCola = [d.a1, d.a2].filter(anunToca);
+    _anunCola = ['a1', 'a2'].filter(function (k) { return anunToca(d[k]); }).map(function (k) {
+      return { a: d[k], img: d[k].img ? bajarImgAnuncio(k, d[k].img) : Promise.resolve('') };
+    });
     siguienteAnuncio();
   } catch (e) { console.error('Error al cargar anuncios:', e); }
 }
-function siguienteAnuncio() {
-  _anunActual = _anunCola.shift() || null;
-  if (_anunActual) {
-    document.getElementById('anun-tit').textContent = _anunActual.titulo || '';
-    document.getElementById('anun-txt').textContent = _anunActual.texto || '';
+async function bajarImgAnuncio(k, id) {
+  try {
+    const s = await db.collection('config').doc('anuncio_img_' + k).get();
+    const d = s.exists ? s.data() : {};
+    return d.id === id && /^data:image\//.test(d.data || '') ? d.data : '';
+  } catch (e) { console.error('Error al cargar imagen del anuncio:', e); return ''; }
+}
+async function siguienteAnuncio() {
+  const turno = ++_anunTurno;
+  _anunActual = null;
+  document.getElementById('anun-bg').classList.remove('on');
+  while (_anunCola.length) {
+    const s = _anunCola.shift();
+    const img = await s.img;
+    if (turno !== _anunTurno) return; // se cerró sesión o se volvió a revisar mientras bajaba
+    if (!img && !s.a.titulo && !s.a.texto) continue; // era solo imagen y no bajó: se salta, sin marcarlo como visto
+    _anunActual = s.a;
+    pintarAnuncio(s.a.titulo, s.a.texto, img);
+    return;
   }
-  document.getElementById('anun-bg').classList.toggle('on', !!_anunActual);
+}
+function pintarAnuncio(titulo, texto, img) {
+  const im = document.getElementById('anun-img');
+  im.hidden = !img;
+  if (img) im.src = img; else im.removeAttribute('src');
+  im.alt = titulo || 'Anuncio';
+  document.getElementById('anun-tit').textContent = titulo || '';
+  document.getElementById('anun-txt').textContent = texto || '';
+  document.getElementById('anun-txt').style.display = texto ? '' : 'none';
+  document.getElementById('anun-cuerpo').hidden = !(titulo || texto);
+  document.getElementById('anun-bg').classList.add('on');
 }
 function cerrarAnunciosSesion() {
   _anunCola = []; _anunCerrados = {};
