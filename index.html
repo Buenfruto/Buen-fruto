@@ -12,7 +12,7 @@
 <meta http-equiv="Expires" content="0"/>
 <script>
 (function(){
-  var V='20261213-3';
+  var V='20261228-1';
   try{
     fetch('version.txt?_='+Date.now(),{cache:'no-store'}).then(function(r){return r.ok?r.text():null;}).then(function(t){
       if(!t) return;
@@ -248,6 +248,13 @@ html,body{height:100%;font-family:'Inter',system-ui,sans-serif;background:var(--
 .loading{display:flex;align-items:center;justify-content:center;padding:3rem;color:var(--g3);font-size:.85rem;gap:.5rem}
 .spinner{width:18px;height:18px;border:2px solid var(--borde);border-top-color:var(--v);border-radius:50%;animation:spin .7s linear infinite;flex-shrink:0}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* ANUNCIOS */
+.anun-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:400;align-items:center;justify-content:center;padding:1.5rem}
+.anun-bg.on{display:flex}
+.anun-box{position:relative;background:#fff;border-radius:20px;padding:1.75rem 1.5rem 1.6rem;width:100%;max-width:370px;max-height:80vh;overflow-y:auto;box-shadow:0 24px 64px rgba(0,0,0,.3)}
+.anun-x{position:absolute;top:.6rem;right:.6rem;width:44px;height:44px;border:none;border-radius:50%;background:#F5F0E8;color:#3E4A31;font-size:1.15rem;line-height:1;cursor:pointer}
+.anun-tit{font-family:'Cormorant Garamond',serif;font-size:1.55rem;font-weight:700;line-height:1.15;color:#3E4A31;padding-right:3rem;min-height:1.8rem;overflow-wrap:anywhere}
+.anun-txt{font-size:.95rem;line-height:1.5;color:#3E4A31;margin-top:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -279,7 +286,7 @@ html,body{height:100%;font-family:'Inter',system-ui,sans-serif;background:var(--
     <div class="topbar-right">
       <span class="topbar-name" id="top-nombre">—</span>
       <span class="topbar-role">Empleado</span>
-      <span style="display:block;font-size:.55rem;color:#b7b09c;text-align:right;margin-top:2px">v20261213-3</span>
+      <span style="display:block;font-size:.55rem;color:#b7b09c;text-align:right;margin-top:2px">v20261228-1</span>
     </div>
   </div>
 
@@ -398,6 +405,15 @@ html,body{height:100%;font-family:'Inter',system-ui,sans-serif;background:var(--
       <div class="conf-bc-code" id="conf-bc-num"></div>
     </div>
     <button class="btn-fill" id="btn-conf-ok">Entendido</button>
+  </div>
+</div>
+
+<!-- ANUNCIO -->
+<div class="anun-bg" id="anun-bg" role="dialog" aria-modal="true" aria-labelledby="anun-tit">
+  <div class="anun-box">
+    <button class="anun-x" id="anun-x" type="button" aria-label="Cerrar anuncio">✕</button>
+    <div class="anun-tit" id="anun-tit"></div>
+    <div class="anun-txt" id="anun-txt"></div>
   </div>
 </div>
 
@@ -831,6 +847,7 @@ var _redirigiendo = false;
 auth.onAuthStateChanged(function(user) {
   if (_redirigiendo) return;
   if (!user) {
+    cerrarAnunciosSesion();
     pg('pg-login');
     var btn = document.getElementById('btn-login');
     if (btn) { btn.textContent = 'Entrar'; btn.disabled = false; }
@@ -865,6 +882,79 @@ auth.onAuthStateChanged(function(user) {
       if (err) { err.style.display = 'block'; err.style.background = '#FDEDEC'; err.style.color = '#C0392B'; err.textContent = 'Error: ' + e.message; }
       pg('pg-login');
     });
+});
+
+// ── ANUNCIOS (los publica el admin, config/anuncios) ──
+// config/anuncios = { a1:{...}, a2:{...} }, cada uno con
+// { activo, titulo, texto, inicio:'YYYY-MM-DD', dias, frecuencia, comedores }
+// Se lee una vez al abrir (no en vivo) para gastar solo 1 lectura y para no
+// interrumpir a alguien que ya está pidiendo. Si falla, la app sigue normal.
+let _anunCola = [], _anunActual = null, _anunCerrados = {}, _anunUltima = 0, _anunOcultaDesde = 0;
+function anunFin(a) {
+  const d = new Date(a.inicio + 'T12:00:00');
+  d.setDate(d.getDate() + Number(a.dias) - 1);
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+// La marca de "ya lo cerró" va ligada al contenido: si el admin cambia el
+// texto o la fecha de inicio, cuenta como anuncio nuevo. Va por usuario
+// porque un mismo celular puede usarse con más de una cuenta.
+function anunClave(a) {
+  const s = [a.titulo, a.texto, a.inicio].join('|');
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return 'bf_anun_' + (auth.currentUser ? auth.currentUser.uid : '') + '_' + h.toString(36);
+}
+function anunToca(a) {
+  if (!a || !a.activo || !(a.titulo || a.texto) || !a.inicio || !(Number(a.dias) > 0)) return false;
+  const h = hoy();
+  if (h < a.inicio || h > anunFin(a)) return false;
+  if (Array.isArray(a.comedores) && a.comedores.length && a.comedores.indexOf(perfil.comedor) === -1) return false;
+  const k = anunClave(a);
+  let visto = _anunCerrados[k] || null;
+  if (a.frecuencia === 'siempre') return !visto;
+  try { visto = localStorage.getItem(k) || visto; } catch (e) {}
+  return a.frecuencia === 'una' ? !visto : visto !== h;
+}
+async function revisarAnuncios() {
+  const uid = auth.currentUser && auth.currentUser.uid;
+  if (!uid) return;
+  _anunUltima = Date.now();
+  try {
+    const snap = await db.collection('config').doc('anuncios').get();
+    if (!auth.currentUser || auth.currentUser.uid !== uid || _anunActual) return;
+    const d = snap.exists ? snap.data() : {};
+    _anunCola = [d.a1, d.a2].filter(anunToca);
+    siguienteAnuncio();
+  } catch (e) { console.error('Error al cargar anuncios:', e); }
+}
+function siguienteAnuncio() {
+  _anunActual = _anunCola.shift() || null;
+  if (_anunActual) {
+    document.getElementById('anun-tit').textContent = _anunActual.titulo || '';
+    document.getElementById('anun-txt').textContent = _anunActual.texto || '';
+  }
+  document.getElementById('anun-bg').classList.toggle('on', !!_anunActual);
+}
+function cerrarAnunciosSesion() {
+  _anunCola = []; _anunCerrados = {};
+  siguienteAnuncio();
+}
+document.getElementById('anun-x').addEventListener('click', function () {
+  if (_anunActual) {
+    const k = anunClave(_anunActual);
+    _anunCerrados[k] = hoy();
+    try { localStorage.setItem(k, hoy()); } catch (e) {}
+  }
+  siguienteAnuncio(); // si hay un segundo anuncio, sale al cerrar el primero
+});
+// En el celular la app suele quedarse abierta de fondo: regresar después de
+// 30 minutos cuenta como volver a abrirla.
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'hidden') { _anunOcultaDesde = Date.now(); return; }
+  if (!perfil || !auth.currentUser || !_anunUltima || !_anunOcultaDesde) return;
+  if (Date.now() - _anunOcultaDesde < 30 * 60 * 1000) return;
+  if (!_anunActual) _anunCerrados = {};
+  revisarAnuncios();
 });
 
 // ── INICIAR APP ──
@@ -918,6 +1008,7 @@ async function iniciarApp() {
     set('pf-comedor', comedorLabelsPf[perfil.comedor] || perfil.comedor || '—');
     set('pf-rol', rolLabelsPf[perfil.rol] || perfil.rol || 'Empleado');
     pg('pg-emp');
+    revisarAnuncios(); // sin await: nunca bloquea la entrada a la app
     suscribirOrdenes();
     renderDesayuno();
     await cargarMenuHoy();
